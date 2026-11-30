@@ -57,15 +57,19 @@ const methodColors: Record<string, string> = {
 function SalesListPage() {
   const { tenantId, tenant, userId, membership } = useActiveTenant();
   const salesViewKey = `workspace-sales-view-v1:${tenantId ?? "none"}:${userId ?? "none"}:${membership?.company_id ?? "none"}:${membership?.branch_id ?? "none"}`;
-  const [search, setSearch] = useState(() => {
-    try { return sessionStorage.getItem(salesViewKey + ":search") ?? ""; } catch { return ""; }
-  });
-  const [methodFilter, setMethodFilter] = useState<string>(() => {
+  const [search, setSearch] = useState("");
+  const [methodFilter, setMethodFilter] = useState<string>("all");
+
+  useEffect(() => {
     try {
-      const value = sessionStorage.getItem(salesViewKey + ":method");
-      return ["all", "cash", "card", "transfer", "credit", "mixed"].includes(value ?? "") ? value! : "all";
-    } catch { return "all"; }
-  });
+      const savedSearch = sessionStorage.getItem(salesViewKey + ":search");
+      if (savedSearch) setSearch(savedSearch);
+      const savedMethod = sessionStorage.getItem(salesViewKey + ":method");
+      if (["all", "cash", "card", "transfer", "credit", "mixed"].includes(savedMethod ?? "")) {
+        setMethodFilter(savedMethod!);
+      }
+    } catch { /* optional */ }
+  }, [salesViewKey]);
 
   useEffect(() => {
     try {

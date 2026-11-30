@@ -49,9 +49,13 @@ function CustomersPage() {
   const customersViewKey = `workspace-customers-view-v1:${tenantId ?? "none"}:${userId ?? "none"}:${membership?.company_id ?? "none"}:${membership?.branch_id ?? "none"}`;
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Customer | null>(null);
-  const [search, setSearch] = useState(() => {
-    try { return sessionStorage.getItem(customersViewKey + ":search") ?? ""; } catch { return ""; }
-  });
+  const [search, setSearch] = useState("");
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem(customersViewKey + ":search");
+      if (saved) setSearch(saved);
+    } catch { /* optional */ }
+  }, [customersViewKey]);
   useEffect(() => {
     try { sessionStorage.setItem(customersViewKey + ":search", search.slice(0, 100)); }
     catch { /* Session storage is optional. */ }
