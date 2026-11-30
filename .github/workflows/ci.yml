@@ -1,0 +1,117 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "feature/**", "feat/**", "work/**", "integration/**"]
+  pull_request:
+    branches: ["main", "work/**", "integration/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Typecheck system health Edge Function
+        run: deno check --no-lock supabase/functions/system-health-audit/index.ts
+
+      # Repository-wide lint currently has a documented pre-existing baseline.
+      # Keep the existing scoped server lint gate explicit; do not report it as full-project lint.
+      - name: Lint changed server modules
+        run: >-
+          bunx eslint
+          src/lib/users.functions.ts
+          src/lib/super-owner.functions.ts
+          src/lib/hr.functions.ts
+          src/lib/enterprise.functions.ts
+          src/lib/pos-access.functions.ts
+          --rule 'prettier/prettier: off'
+          --rule '@typescript-eslint/no-explicit-any: off'
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Tests
+        run: bun run test
+
+      - name: Production build
+        run: bun run build
+
+      - name: Browser acceptance — offline sync in Chromium
+        run: |
+          npm install --prefix /tmp/offline-playwright --no-save --package-lock=false playwright
+          /tmp/offline-playwright/node_modules/.bin/playwright install --with-deps chromium
+          mkdir -p public/__ci
+          cp tests/browser/offline-sync.html public/__ci/offline-sync.html
+          bun run dev --host 127.0.0.1 --port 4173 > /tmp/offline-vite.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true; rm -rf public/__ci' EXIT
+          for attempt in $(seq 1 45); do
+            if curl --fail --silent http://127.0.0.1:4173/__ci/offline-sync.html >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          if ! curl --fail --silent http://127.0.0.1:4173/__ci/offline-sync.html >/dev/null; then
+            cat /tmp/offline-vite.log
+            echo "::error::Vite did not serve the isolated offline sync browser harness."
+            exit 1
+          fi
+          PLAYWRIGHT_PATH=/tmp/offline-playwright/node_modules/playwright node tests/browser/offline-sync.playwright.cjs
+
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v3
+        with:
+          version: v2.stable
+
+      - name: Start local Supabase
+        id: start-supabase
+        timeout-minutes: 20
+        run: |
+          # This is an ephemeral CI stack. Bound each CLI call so a stalled Docker
+          # startup cannot hold the GitHub runner indefinitely.
+          timeout --signal=TERM --kill-after=30s 60s supabase stop --no-backup || true
+          for attempt in 1 2 3; do
+            if timeout --signal=TERM --kill-after=30s 240s supabase start --exclude studio,edge-runtime,logflare,vector,inbucket; then
+              exit 0
+            fi
+            echo "Supabase startup attempt $attempt failed or timed out; cleaning up before retry."
+            timeout --signal=TERM --kill-after=30s 60s supabase stop --no-backup || true
+            docker ps -a --format 'table {{.Names}}\t{{.Status}}' || true
+            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 15)); fi
+          done
+          echo "::error::Supabase local stack failed after 3 bounded attempts."
+          exit 1
+
+      - name: Apply all migrations to a clean local database
+        run: supabase db reset --local
+
+      - name: Run PostgreSQL pgTAP acceptance checks
+        run: supabase test db
+
+      - name: Stop local Supabase
+        if: always() && steps.start-supabase.outcome == 'success'
+        run: supabase stop --no-backup
